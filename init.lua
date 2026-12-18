@@ -210,36 +210,30 @@ vim.keymap.set('n', '<leader>f0',  function() vim.o.foldlevel=0 end,          { 
 -- Bash comfort bindings
 vim.keymap.set('n', '<leader>b', [=[:s/^\(\s*\)export\s\+\(\w\+\)=\(.*\)$/\1[[ -z "${\2:-}" ]] \&\& export \2=\3/<CR>]=], { noremap = true})
 
-function bash_cmd(opts)
-  local currshell = 'bash'
-  local buf = vim.api.nvim_get_current_buf()
-  local lines = vim.api.nvim_buf_get_lines(buf, opts.line1 - 1, opts.line2, false)
-  local prefix = lines[1]:match('^%s*') .. '# > '
-  local flags = '-ueo'
-  if #lines > 1 then flags = '-ueo' end
-  table.insert(lines, 1, 'exec 2>&1; set ' .. flags .. ' pipefail;')
-  -- prepare to drop previous stale output
-  local start_opt, last_opt = opts.line2, opts.line2
-  local total = vim.api.nvim_buf_line_count(buf)
-  while last_opt < total and vim.api.nvim_buf_get_lines(buf, last_opt, last_opt + 1, false)[1]:sub(1, #prefix) == prefix do
-    last_opt = last_opt + 1
+local function clean_pwsh_line(s)
+  if type(s) ~= "string" then
+    return ""
   end
-  local ns = vim.api.nvim_create_namespace('bash_livestream')
-  local start_id = vim.api.nvim_buf_set_extmark(buf, ns, start_opt, 0, {})
-  local last_id = vim.api.nvim_buf_set_extmark(buf, ns, last_opt, 0, {})
-  -- run
-  local tmp = vim.fn.tempname() .. '.sh'
-  vim.fn.writefile(lines, tmp)
-  local res = vim.system({ currshell, tmp }, { text = true }):wait()
-  vim.fn.delete(tmp)
-  -- print
-  local out = {}
-  local text = (res.stdout or '') .. (res.stderr or '')
-  for _, l in ipairs(vim.split(text, '\n', { trimempty = true })) do
-    out[#out + 1] = prefix .. l
-  end
-  if res.code ~= 0 then out[#out + 1] = prefix .. '[exit ' .. res.code .. ']' end
-    vim.api.nvim_buf_set_lines(buf, vim.api.nvim_buf_get_extmark_by_id(buf, ns, start_id, {})[1], vim.api.nvim_buf_get_extmark_by_id(buf, ns, last_id, {})[1], false, out)
+
+  -- 1. OSC sequences: ESC ] ... BEL  OR  ESC ] ... ESC \
+  s = s:gsub("\027%].-\007", "")
+  s = s:gsub("\027%].-\027\\", "")
+
+  -- 2. CSI sequences: ESC [ ... final byte (e.g. \027[32;1m)
+  s = s:gsub("\027%[[0-9;:%?]*[A-Za-z@-~]", "")
+
+  -- 3. Remaining 2-byte ESC sequences (avoiding ESC [ and ESC ])
+  s = s:gsub("\027[^%[%]][A-Za-z0-9@-_]", "")
+  s = s:gsub("\027", "")
+
+  -- 4. Control chars (keep \t = \009 and \n = \010)
+  s = s:gsub("[\001-\008\011-\031\127]", "")
+
+  -- 5. Normalize CRLF and CR overwrites (PowerShell progress/spinners)
+  s = s:gsub("\r\n", "\n")
+  s = s:gsub(".*\r", "")
+
+  return s
 end
 
 function bash_cmd_async(opts)
@@ -276,10 +270,7 @@ function bash_cmd_async(opts)
     render_notif()
   end))
   -- prepare tmp script
-  local currshell = 'bash'
-  local flags = '-ueo'
-  if #lines > 1 then flags = '-uexo' end
-  table.insert(lines, 1, 'exec 2>&1; set ' .. flags .. ' pipefail;')
+  local currshell = 'pwsh'
   -- prepare to drop previous stale output
   local start_opt, last_opt = opts.line2, opts.line2
   local total = vim.api.nvim_buf_line_count(buf)
@@ -309,6 +300,7 @@ function bash_cmd_async(opts)
       local chunks = vim.split(data:gsub('\r?\n$', ''), '\n', { plain = true })
       local out = {}
       for _, l in ipairs(chunks) do
+        l = clean_pwsh_line(l)
         if pending then
           vim.api.nvim_buf_set_text(buf, start -1, pending_col, last-1, pending_col, {l})
           pending = false
@@ -330,9 +322,10 @@ function bash_cmd_async(opts)
     end)
   end
   -- run
-  local tmp = vim.fn.tempname() .. '.sh'
+  local tmp = vim.fn.tempname() .. '.ps1'
+  print(tmp)
   vim.fn.writefile(lines, tmp)
-  local res = vim.system({ currshell, tmp }, { stdout = on_stdout, text = true }, function()
+  local res = vim.system({ currshell, '-File', tmp }, { stdout = on_stdout, text = true }, function()
     vim.schedule(function()
       vim.fn.delete(tmp)
       vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
