@@ -207,7 +207,8 @@ vim.keymap.set('n', '<leader>sT', MiniTrailspace.trim_last_lines,  { noremap = t
 vim.keymap.set('n', '<leader>fmi', function() vim.o.foldmethod='indent' end,  { noremap = true, silent = true })
 vim.keymap.set('n', '<leader>f0',  function() vim.o.foldlevel=0 end,          { noremap = true, silent = true })
 
-vim.keymap.set('n', '<leader>b', [=[:s/^\(\s*\)export\s\+\(\w\+\)=\(.*\)$/\1[[ -z "${\2:-}" ]] \&\& export \2=\3/<CR>]=], { noremap = true })
+--- Bash comfort bindings
+vim.keymap.set('n', '<leader>b', [=[:s/^\(\s*\)export\s\+\(\w\+\)=\(.*\)$/\1[[ -z "${\2:-}" ]] \&\& export \2=\3/<CR>]=])
 
 function bash_cmd(opts)
   local currshell = 'bash'
