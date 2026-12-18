@@ -13,6 +13,30 @@ if not vim.loop.fs_stat(lazypath) then
 end
 vim.opt.rtp:prepend(lazypath)
 require("lazy").setup({
+{
+  "johmsalas/text-case.nvim",
+  dependencies = { "nvim-telescope/telescope.nvim" },
+  config = function()
+    require("textcase").setup({})
+    require("telescope").load_extension("textcase")
+  end,
+  keys = {
+    "ga", -- Default invocation prefix
+    { "ga.", "<cmd>TextCaseOpenTelescope<CR>", mode = { "n", "x" }, desc = "Telescope" },
+  },
+  cmd = {
+    -- NOTE: The Subs command name can be customized via the option "substitude_command_name"
+    "Subs",
+    "TextCaseOpenTelescope",
+    "TextCaseOpenTelescopeQuickChange",
+    "TextCaseOpenTelescopeLSPChange",
+    "TextCaseStartReplacingCommand",
+  },
+  -- If you want to use the interactive feature of the `Subs` command right away, text-case.nvim
+  -- has to be loaded on startup. Otherwise, the interactive feature of the `Subs` will only be
+  -- available after the first executing of it or after a keymap of text-case.nvim has been used.
+  lazy = false,
+},
   { 'echasnovski/mini.nvim', version = false },
   { "NeogitOrg/neogit",
      dependencies = { "nvim-lua/plenary.nvim" },
@@ -20,6 +44,7 @@ require("lazy").setup({
 })
 require('mini.ai').setup({
   custom_textobjects = {
+    t = false,
     e = function()
       local from = { line = 1, col = 1 }
       local to = {
@@ -182,4 +207,138 @@ vim.keymap.set('n', '<leader>sT', MiniTrailspace.trim_last_lines,  { noremap = t
 vim.keymap.set('n', '<leader>fmi', function() vim.o.foldmethod='indent' end,  { noremap = true, silent = true })
 vim.keymap.set('n', '<leader>f0',  function() vim.o.foldlevel=0 end,          { noremap = true, silent = true })
 
+-- Bash comfort bindings
+vim.keymap.set('n', '<leader>b', [=[:s/^\(\s*\)export\s\+\(\w\+\)=\(.*\)$/\1[[ -z "${\2:-}" ]] \&\& export \2=\3/<CR>]=], { noremap = true})
+
+function bash_cmd(opts)
+  local currshell = 'bash'
+  local buf = vim.api.nvim_get_current_buf()
+  local lines = vim.api.nvim_buf_get_lines(buf, opts.line1 - 1, opts.line2, false)
+  local prefix = lines[1]:match('^%s*') .. '# > '
+  local flags = '-ueo'
+  if #lines > 1 then flags = '-ueo' end
+  table.insert(lines, 1, 'exec 2>&1; set ' .. flags .. ' pipefail;')
+  -- prepare to drop previous stale output
+  local start_opt, last_opt = opts.line2, opts.line2
+  local total = vim.api.nvim_buf_line_count(buf)
+  while last_opt < total and vim.api.nvim_buf_get_lines(buf, last_opt, last_opt + 1, false)[1]:sub(1, #prefix) == prefix do
+    last_opt = last_opt + 1
+  end
+  local ns = vim.api.nvim_create_namespace('bash_livestream')
+  local start_id = vim.api.nvim_buf_set_extmark(buf, ns, start_opt, 0, {})
+  local last_id = vim.api.nvim_buf_set_extmark(buf, ns, last_opt, 0, {})
+  -- run
+  local tmp = vim.fn.tempname() .. '.sh'
+  vim.fn.writefile(lines, tmp)
+  local res = vim.system({ currshell, tmp }, { text = true }):wait()
+  vim.fn.delete(tmp)
+  -- print
+  local out = {}
+  local text = (res.stdout or '') .. (res.stderr or '')
+  for _, l in ipairs(vim.split(text, '\n', { trimempty = true })) do
+    out[#out + 1] = prefix .. l
+  end
+  if res.code ~= 0 then out[#out + 1] = prefix .. '[exit ' .. res.code .. ']' end
+    vim.api.nvim_buf_set_lines(buf, vim.api.nvim_buf_get_extmark_by_id(buf, ns, start_id, {})[1], vim.api.nvim_buf_get_extmark_by_id(buf, ns, last_id, {})[1], false, out)
+end
+
+function bash_cmd_async(opts)
+  -- buf data
+  local buf = vim.api.nvim_get_current_buf()
+  local lines = vim.api.nvim_buf_get_lines(buf, opts.line1 - 1, opts.line2, false)
+  local prefix_base = lines[1]:match('^%s*')
+  local prefix = prefix_base .. '# > '
+  local ns = vim.api.nvim_create_namespace('')
+  -- prepare notif
+  local frames = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' }
+  local frame_idx = 1
+  local notif_row = opts.line1 - 1
+  local notif_id = vim.api.nvim_buf_set_extmark(buf, ns, notif_row, 0, {
+    virt_lines = { { { prefix_base .. '# ' .. frames[frame_idx] .. ' running...', 'Comment' } } },
+  })
+  local timer = vim.uv.new_timer()
+  local function render_notif()
+    vim.api.nvim_buf_set_extmark(buf, ns, notif_row, 0, {
+      id = notif_id,
+    virt_lines = { { { prefix_base .. '# ' .. frames[frame_idx] .. ' running...', 'Comment' } } },
+    })
+  end
+  timer:start(80, 80, vim.schedule_wrap(function()
+    if not vim.api.nvim_buf_is_valid(buf)
+        or #vim.api.nvim_buf_get_extmark_by_id(buf, ns, notif_id, {}) == 0 then
+      if not timer:is_closing() then
+        timer:stop()
+        timer:close()
+      end
+      return
+    end
+    frame_idx = (frame_idx % #frames) + 1
+    render_notif()
+  end))
+  -- prepare tmp script
+  local currshell = 'bash'
+  local flags = '-ueo'
+  if #lines > 1 then flags = '-uexo' end
+  table.insert(lines, 1, 'exec 2>&1; set ' .. flags .. ' pipefail;')
+  -- prepare to drop previous stale output
+  local start_opt, last_opt = opts.line2, opts.line2
+  local total = vim.api.nvim_buf_line_count(buf)
+  while last_opt < total and vim.api.nvim_buf_get_lines(buf, last_opt, last_opt + 1, false)[1]:sub(1, #prefix) == prefix do
+    last_opt = last_opt + 1
+  end
+  local start_id = vim.api.nvim_buf_set_extmark(buf, ns, start_opt, 0, { })
+  local last_id = vim.api.nvim_buf_set_extmark(buf, ns, last_opt, 0, { })
+
+  -- prepare to stream
+  --local function to_buf
+  local pending = false
+  local pending_col = 0
+  local function on_stdout(err, data)
+    assert(not err, err)
+    vim.schedule(function()
+      if not data then return end
+      if not vim.api.nvim_buf_is_valid(buf) then return end
+      -- idex
+      local last = vim.api.nvim_buf_get_extmark_by_id(buf, ns, last_id, {})
+      if #last == 0 then return end
+      last = last[1]
+      local start = vim.api.nvim_buf_get_extmark_by_id(buf, ns, start_id, {})
+      if #start == 0 then return end
+      start = start[1]
+      -- chunks
+      local chunks = vim.split(data:gsub('\r?\n$', ''), '\n', { plain = true })
+      local out = {}
+      for _, l in ipairs(chunks) do
+        if pending then
+          vim.api.nvim_buf_set_text(buf, start -1, pending_col, last-1, pending_col, {l})
+          pending = false
+          pending_col = pending_col + #l
+        else
+          out[#out + 1] = prefix .. l
+          pending_col = #out[#out]
+        end
+      end
+      vim.api.nvim_buf_set_lines(buf, start, last, false, out)
+      -- notif
+      local last = vim.api.nvim_buf_get_extmark_by_id(buf, ns, last_id, {})
+      if #last > 0 and last[1] > 0 then
+        notif_row = last[1] - 1
+        render_notif()
+      end
+      start_id = last_id
+      pending = not (data:sub(-1) == '\n')
+    end)
+  end
+  -- run
+  local tmp = vim.fn.tempname() .. '.sh'
+  vim.fn.writefile(lines, tmp)
+  local res = vim.system({ currshell, tmp }, { stdout = on_stdout, text = true }, function()
+    vim.schedule(function()
+      vim.fn.delete(tmp)
+      vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+    end)
+  end)
+end
+
+vim.api.nvim_create_user_command('Bash', bash_cmd_async, { range = true, desc = 'Run lines as a temp bash script, insert output below' })
 
